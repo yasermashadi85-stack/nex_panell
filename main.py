@@ -2,36 +2,44 @@
 import os
 import sqlite3
 import hashlib
+import hmac
 import secrets
-import html
-from contextlib import closing
+from contextlib import contextmanager
+from html import escape
 
 from fastapi import FastAPI, Request, Form
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-app = FastAPI(title="NEX PANEL")
 
-DATABASE = os.getenv("DATABASE_PATH", "nexpanel.db")
-SECRET_KEY = os.getenv("SESSION_SECRET") or secrets.token_hex(32)
+APP_NAME = "NEX PANEL"
+DATABASE = "nexpanel.db"
+SECRET_KEY = os.getenv("SESSION_SECRET", "change-this-secret-before-production")
+
+app = FastAPI(title=APP_NAME)
 
 app.add_middleware(
     SessionMiddleware,
     secret_key=SECRET_KEY,
     same_site="lax",
-    https_only=True,
+    https_only=True
 )
 
 
-def get_db():
+@contextmanager
+def db():
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        yield connection
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def init_db():
-    with closing(get_db()) as connection:
-        connection.execute("""
+    with db() as con:
+        con.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
@@ -40,332 +48,362 @@ def init_db():
                 is_admin INTEGER NOT NULL DEFAULT 0
             )
         """)
-        connection.commit()
 
 
 def hash_password(password):
     salt = secrets.token_hex(16)
-    password_hash = hashlib.pbkdf2_hmac(
+    hashed = hashlib.pbkdf2_hmac(
         "sha256",
-        password.encode("utf-8"),
-        salt.encode("utf-8"),
+        password.encode(),
+        salt.encode(),
         200000
     ).hex()
-    return f"{salt}${password_hash}"
+    return salt + "$" + hashed
 
 
-def verify_password(password, stored_hash):
+def verify_password(password, stored):
     try:
-        salt, expected_hash = stored_hash.split("$", 1)
-        actual_hash = hashlib.pbkdf2_hmac(
+        salt, old_hash = stored.split("$", 1)
+        new_hash = hashlib.pbkdf2_hmac(
             "sha256",
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
+            password.encode(),
+            salt.encode(),
             200000
         ).hex()
-        return secrets.compare_digest(actual_hash, expected_hash)
-    except (ValueError, TypeError, AttributeError):
+        return hmac.compare_digest(new_hash, old_hash)
+    except Exception:
         return False
 
 
-STYLE = """
-* { box-sizing: border-box; }
-body {
-    margin: 0;
-    min-height: 100vh;
-    background: #080d18;
-    color: #f5f8ff;
-    font-family: Tahoma, Arial, sans-serif;
-}
-header {
-    min-height: 72px;
-    padding: 18px 6%;
-    background: #101a2d;
-    border-bottom: 1px solid #17405b;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-}
-.logo { color: #00d9ff; font-size: 24px; font-weight: bold; }
-a { color: #00d9ff; text-decoration: none; }
-.container {
-    width: min(100% - 32px, 1000px);
-    margin: 52px auto;
-}
-.panel {
-    width: min(100% - 32px, 440px);
-    margin: 55px auto;
-    padding: 30px;
-    background: #111c30;
-    border: 1px solid #203b55;
-    border-radius: 16px;
-}
-h1 { margin-top: 0; color: #00d9ff; }
-p { color: #aab8ca; line-height: 2; }
-.center { text-align: center; }
-label { display: block; margin: 18px 0 8px; }
-input {
-    width: 100%;
-    padding: 14px;
-    border: 1px solid #30445e;
-    border-radius: 9px;
-    background: #080f1d;
-    color: #fff;
-    font-size: 16px;
-}
-button, .btn {
-    display: inline-block;
-    border: 0;
-    border-radius: 9px;
-    padding: 14px 20px;
-    margin-top: 20px;
-    background: #00c8f0;
-    color: #00121b;
-    font-weight: bold;
-    font-size: 15px;
-    text-decoration: none;
-    cursor: pointer;
-}
-button { width: 100%; }
-.btn-secondary { background: #19344d; color: #fff; }
-.cards, .actions {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 16px;
-    margin-top: 24px;
-}
-.card, .action {
-    padding: 22px;
-    background: #111c30;
-    border: 1px solid #203b55;
-    border-radius: 13px;
-}
-.card h3 { color: #aab8ca; font-size: 15px; }
-.number { color: #00d9ff; font-size: 24px; font-weight: bold; }
-.action { text-align: center; color: #fff; }
-.error {
-    margin: 16px 0;
-    padding: 12px;
-    border-radius: 8px;
-    background: #572333;
-    color: #ffd5dc;
-    line-height: 1.8;
-}
-footer { padding: 30px; text-align: center; color: #718098; }
-"""
+def get_user(user_id):
+    if not user_id:
+        return None
+
+    with db() as con:
+        return con.execute(
+            "SELECT id, username, balance, is_admin FROM users WHERE id = ?",
+            (user_id,)
+        ).fetchone()
 
 
-def render_page(content):
-    document = (
-        "<!DOCTYPE html><html lang='fa' dir='rtl'><head>"
-        "<meta charset='UTF-8'>"
-        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<meta name='theme-color' content='#080d18'>"
-        "<title>NEX PANEL</title><style>"
-        + STYLE
-        + "</style></head><body>"
-        + content
-        + "<footer>NEX PANEL © تمامی حقوق محفوظ است</footer>"
-        "</body></html>"
-    )
-    return HTMLResponse(document)
+def page(title, content):
+    return f"""
+    <!DOCTYPE html>
+    <html lang="fa" dir="rtl">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{escape(title)} | {APP_NAME}</title>
+        <style>
+            * {{
+                box-sizing: border-box;
+            }}
+            body {{
+                margin: 0;
+                background: #080d18;
+                color: #f4f7ff;
+                font-family: Tahoma, Arial, sans-serif;
+                min-height: 100vh;
+            }}
+            header {{
+                padding: 20px;
+                background: #101a2d;
+                border-bottom: 1px solid #1d3152;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 12px;
+            }}
+            .logo {{
+                font-size: 23px;
+                font-weight: bold;
+                color: #42a5ff;
+            }}
+            a {{
+                color: #60b7ff;
+                text-decoration: none;
+            }}
+            .container {{
+                width: min(950px, 92%);
+                margin: 45px auto;
+            }}
+            .card {{
+                background: #111d31;
+                border: 1px solid #203653;
+                border-radius: 17px;
+                padding: 25px;
+                margin-bottom: 18px;
+                box-shadow: 0 10px 35px #0005;
+            }}
+            h1, h2 {{
+                margin-top: 0;
+            }}
+            .muted {{
+                color: #a7b6cc;
+                line-height: 2;
+            }}
+            input {{
+                display: block;
+                width: 100%;
+                padding: 14px;
+                margin: 12px 0;
+                border-radius: 10px;
+                border: 1px solid #304767;
+                background: #091426;
+                color: white;
+                font-size: 15px;
+                outline: none;
+            }}
+            input:focus {{
+                border-color: #42a5ff;
+            }}
+            button, .btn {{
+                display: inline-block;
+                border: 0;
+                border-radius: 10px;
+                background: #1687ed;
+                color: white;
+                padding: 13px 20px;
+                font-size: 15px;
+                cursor: pointer;
+                text-align: center;
+            }}
+            button:hover, .btn:hover {{
+                background: #086dcc;
+            }}
+            .secondary {{
+                background: #263b58;
+            }}
+            .error {{
+                color: #ff7777;
+                margin: 12px 0;
+            }}
+            .balance {{
+                font-size: 28px;
+                font-weight: bold;
+                color: #45b5ff;
+            }}
+            .grid {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                gap: 15px;
+            }}
+            footer {{
+                text-align: center;
+                padding: 25px;
+                color: #8193ad;
+            }}
+        </style>
+    </head>
+    <body>
+        <header>
+            <div class="logo">NEX PANEL</div>
+            <div><a href="/">صفحه اصلی</a></div>
+        </header>
+        <main class="container">
+            {content}
+        </main>
+        <footer>NEX PANEL - پنل خدمات مجازی</footer>
+    </body>
+    </html>
+    """
 
 
-def auth_page(mode, error_message=""):
-    is_register = mode == "register"
-    title = "ساخت حساب کاربری" if is_register else "ورود به حساب"
-    action = "/register" if is_register else "/login"
-    submit_label = "ثبت‌نام" if is_register else "ورود"
-
-    error_block = (
-        "<div class='error'>" + html.escape(error_message) + "</div>"
-        if error_message else ""
-    )
-
-    switch_link = (
-        'قبلاً حساب داری؟ <a href="/login">وارد شو</a>'
-        if is_register
-        else 'حساب نداری؟ <a href="/register">ثبت‌نام کن</a>'
-    )
-
-    content = (
-        '<header><div class="logo">NEX PANEL</div>'
-        '<a href="/">صفحه اصلی</a></header>'
-        '<main class="panel">'
-        '<h1 class="center">' + title + '</h1>'
-        '<p class="center">به پنل نکس خوش آمدی</p>'
-        + error_block
-        + '<form action="' + action + '" method="post">'
-        '<label for="username">نام کاربری</label>'
-        '<input id="username" name="username" type="text" '
-        'minlength="3" maxlength="40" required autocomplete="username">'
-        '<label for="password">رمز عبور</label>'
-        '<input id="password" name="password" type="password" '
-        'minlength="6" required autocomplete="current-password">'
-        '<button type="submit">' + submit_label + '</button>'
-        '</form>'
-        '<p class="center">' + switch_link + '</p>'
-        '</main>'
-    )
-    return render_page(content)
+@app.on_event("startup")
+def startup():
+    init_db()
 
 
-init_db()
+@app.get("/health")
+def health():
+    return {"status": "ok", "app": APP_NAME}
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return HTMLResponse("", status_code=204)
 
 
 @app.get("/", response_class=HTMLResponse)
-async def home(request: Request):
-    username = request.session.get("username")
+def home(request: Request):
+    user = get_user(request.session.get("user_id"))
 
-    if username:
-        safe_username = html.escape(username)
-        intro = "<p>خوش آمدی " + safe_username + " عزیز</p>"
-        actions = '<a class="btn" href="/dashboard">رفتن به داشبورد</a>'
-    else:
-        intro = "<p>خدمات مجازی سریع، آسان و ساده</p>"
-        actions = (
-            '<a class="btn" href="/register">شروع کنید</a> '
-            '<a class="btn btn-secondary" href="/login">ورود</a>'
-        )
+    if user:
+        return RedirectResponse("/dashboard", status_code=303)
 
-    content = (
-        '<header><div class="logo">NEX PANEL</div></header>'
-        '<main class="container center">'
-        '<h1>به NEX PANEL خوش آمدی</h1>'
-        + intro + actions +
-        '</main>'
-    )
-    return render_page(content)
+    content = """
+    <div class="card" style="text-align:center;padding:45px 25px">
+        <h1>به NEX PANEL خوش آمدید</h1>
+        <p class="muted">
+            پنل خدمات مجازی با محیطی ساده، سریع و کاربردی
+        </p>
+        <a class="btn" href="/register">ساخت حساب کاربری</a>
+        <a class="btn secondary" href="/login">ورود به حساب</a>
+    </div>
+
+    <div class="grid">
+        <div class="card">
+            <h2>محیط ساده</h2>
+            <p class="muted">مدیریت حساب کاربری در یک محیط ساده و فارسی</p>
+        </div>
+        <div class="card">
+            <h2>حساب کاربری</h2>
+            <p class="muted">مشاهده اطلاعات و موجودی حساب</p>
+        </div>
+        <div class="card">
+            <h2>پشتیبانی</h2>
+            <p class="muted">امکان اضافه کردن بخش پشتیبانی در نسخه بعدی</p>
+        </div>
+    </div>
+    """
+    return page("صفحه اصلی", content)
 
 
 @app.get("/register", response_class=HTMLResponse)
-async def register_page():
-    return auth_page("register")
+def register_page():
+    content = """
+    <div class="card">
+        <h2>ساخت حساب کاربری</h2>
+        <p class="muted">اطلاعات خود را وارد کنید.</p>
+        <form method="post" action="/register">
+            <input name="username" placeholder="نام کاربری" required minlength="3" maxlength="30">
+            <input name="password" type="password" placeholder="رمز عبور" required minlength="8">
+            <button type="submit">ثبت نام</button>
+        </form>
+        <p class="muted">قبلاً حساب ساخته‌اید؟ <a href="/login">ورود</a></p>
+    </div>
+    """
+    return page("ثبت نام", content)
 
 
 @app.post("/register")
-async def register(
+def register(
     request: Request,
     username: str = Form(...),
     password: str = Form(...)
 ):
     username = username.strip()
 
-    if len(username) < 3 or len(username) > 40:
-        return auth_page(
-            "register",
-            "نام کاربری باید بین ۳ تا ۴۰ کاراکتر باشد."
+    if not 3 <= len(username) <= 30 or not username.replace("_", "").isalnum():
+        return HTMLResponse(
+            page("خطا", '<div class="card"><p class="error">نام کاربری معتبر نیست.</p><a href="/register">بازگشت</a></div>'),
+            status_code=400
         )
 
-    if len(password) < 6:
-        return auth_page(
-            "register",
-            "رمز عبور باید حداقل ۶ کاراکتر باشد."
+    if len(password) < 8:
+        return HTMLResponse(
+            page("خطا", '<div class="card"><p class="error">رمز عبور باید حداقل ۸ کاراکتر باشد.</p><a href="/register">بازگشت</a></div>'),
+            status_code=400
         )
 
     try:
-        with closing(get_db()) as connection:
-            connection.execute(
+        with db() as con:
+            cursor = con.execute(
                 "INSERT INTO users (username, password) VALUES (?, ?)",
                 (username, hash_password(password))
             )
-            connection.commit()
+            user_id = cursor.lastrowid
+
+        request.session["user_id"] = user_id
+        return RedirectResponse("/dashboard", status_code=303)
+
     except sqlite3.IntegrityError:
-        return auth_page(
-            "register",
-            "این نام کاربری قبلاً ثبت شده است."
+        return HTMLResponse(
+            page("خطا", '<div class="card"><p class="error">این نام کاربری قبلاً ثبت شده است.</p><a href="/register">بازگشت</a></div>'),
+            status_code=400
         )
-
-    request.session.clear()
-    request.session["username"] = username
-
-    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.get("/login", response_class=HTMLResponse)
-async def login_page():
-    return auth_page("login")
+def login_page():
+    content = """
+    <div class="card">
+        <h2>ورود به حساب</h2>
+        <form method="post" action="/login">
+            <input name="username" placeholder="نام کاربری" required>
+            <input name="password" type="password" placeholder="رمز عبور" required>
+            <button type="submit">ورود</button>
+        </form>
+        <p class="muted">حساب ندارید؟ <a href="/register">ثبت نام کنید</a></p>
+    </div>
+    """
+    return page("ورود", content)
 
 
 @app.post("/login")
-async def login(
+def login(
     request: Request,
     username: str = Form(...),
     password: str = Form(...)
 ):
-    with closing(get_db()) as connection:
-        user = connection.execute(
-            "SELECT username, password FROM users WHERE username = ?",
+    with db() as con:
+        user = con.execute(
+            "SELECT id, password FROM users WHERE username = ?",
             (username.strip(),)
         ).fetchone()
 
     if not user or not verify_password(password, user["password"]):
-        return auth_page(
-            "login",
-            "نام کاربری یا رمز عبور اشتباه است."
-        )
+        content = """
+        <div class="card">
+            <p class="error">نام کاربری یا رمز عبور اشتباه است.</p>
+            <a href="/login">تلاش دوباره</a>
+        </div>
+        """
+        return HTMLResponse(page("خطا", content), status_code=401)
 
     request.session.clear()
-    request.session["username"] = user["username"]
-
+    request.session["user_id"] = user["id"]
     return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
-async def dashboard(request: Request):
-    username = request.session.get("username")
-
-    if not username:
-        return RedirectResponse("/login", status_code=303)
-
-    with closing(get_db()) as connection:
-        user = connection.execute(
-            "SELECT username, balance FROM users WHERE username = ?",
-            (username,)
-        ).fetchone()
+def dashboard(request: Request):
+    user = get_user(request.session.get("user_id"))
 
     if not user:
-        request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
-    safe_username = html.escape(user["username"])
+    username = escape(user["username"])
     balance = f"{user['balance']:,}"
 
-    content = (
-        '<header><div class="logo">NEX PANEL</div>'
-        '<a href="/logout">خروج از حساب</a></header>'
-        '<main class="container">'
-        '<h1>داشبورد کاربری</h1>'
-        '<p>خوش آمدی ' + safe_username + ' عزیز</p>'
-        '<div class="cards">'
-        '<section class="card"><h3>موجودی کیف پول</h3>'
-        '<div class="number">' + balance + ' تومان</div></section>'
-        '<section class="card"><h3>وضعیت حساب</h3>'
-        '<div class="number">فعال</div></section>'
-        '</div>'
-        '<div class="actions">'
-        '<a class="action" href="/">صفحه اصلی</a>'
-        '<a class="action" href="/health">وضعیت سرویس</a>'
-        '<a class="action" href="/logout">خروج از حساب</a>'
-        '</div></main>'
-    )
+    content = f"""
+    <div class="card">
+        <h1>سلام، {username} 👋</h1>
+        <p class="muted">به پنل کاربری NEX PANEL خوش آمدید.</p>
+    </div>
 
-    return render_page(content)
+    <div class="grid">
+        <div class="card">
+            <p class="muted">موجودی حساب شما</p>
+            <div class="balance">{balance} تومان</div>
+        </div>
+        <div class="card">
+            <p class="muted">وضعیت حساب</p>
+            <h2>فعال</h2>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>خدمات پنل</h2>
+        <p class="muted">
+            بخش سفارش خدمات در نسخه بعدی فعال می‌شود.
+        </p>
+        <button class="secondary" disabled>ثبت سفارش - به زودی</button>
+    </div>
+
+    <div class="card">
+        <a class="btn secondary" href="/logout">خروج از حساب</a>
+    </div>
+    """
+
+    return page("داشبورد", content)
 
 
 @app.get("/logout")
-async def logout(request: Request):
+def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/", status_code=303)
 
 
-@app.get("/health")
-async def health():
-    return {"status": "ok", "project": "NEX PANEL"}
-
-
-@app.get("/favicon.ico")
-async def favicon():
-    return Response(status_code=204)
+init_db()
