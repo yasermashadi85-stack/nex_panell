@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NEX PANEL | پنل خدمات مجازی</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #080b14;
+            color: #fff;
+            font-family: Tahoma, sans-serif;
+        }
+        header {
+            padding: 22px 8%;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #20283a;
+        }
+        .logo { color: #00c8ff; font-size: 25px; font-weight: bold; }
+        a { color: #00c8ff; text-decoration: none; margin: 8px; }
+        main { max-width: 1000px; margin: 70px auto; padding: 20px; text-align: center; }
+        h1 { font-size: 38px; }
+        h1 span { color: #00c8ff; }
+        p { color: #aab4c8; line-height: 2; }
+        .panel {
+            background: #111827;
+            border: 1px solid #26344c;
+            border-radius: 18px;
+            padding: 30px;
+            margin-top: 35px;
+        }
+        .btn {
+            display: inline-block;
+            background: #00bde9;
+            color: #00121b;
+            padding: 13px 25px;
+            border-radius: 9px;
+            font-weight: bold;
+            margin-top: 15px;
+        }
+        footer { text-align: center; color: #657087; padding: 30px; }
+    </style>
+</head>
+<body>
+<header>
+    <div class="logo">NEX PANEL</div>
+    <nav>
+        {% if username %}
+            <span>سلام {{ username }}</span>
+            <a href="/logout">خروج</a>
+        {% else %}
+            <a href="/login">ورود</a>
+            <a href="/register">ثبت‌نام</a>
+        {% endif %}
+    </nav>
+</header>
+
+<main>
+    <h1>به <span>NEX PANEL</span> خوش آمدید</h1>
+    <p>خدمات مجازی سریع، آسان و مطمئن</p>
+
+    <div class="panel">
+        <h2>پنل خدمات مجازی</h2>
+        <p>به‌زودی می‌توانید خدمات موردنظر خود را انتخاب و سفارش دهید.</p>
+        {% if username %}
+            <a class="btn" href="/health">وضعیت پنل</a>
+        {% else %}
+            <a class="btn" href="/register">شروع کنید</a>
+        {% endif %}
+    </div>
+</main>
+
+<footer>© NEX PANEL</footer>
+</body>
+</html>
