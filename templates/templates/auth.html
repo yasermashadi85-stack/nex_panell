@@ -1,39 +1,103 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NEX PANEL</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#080b14;color:white;font-family:Tahoma;display:flex;align-items:center;justify-content:center;min-height:100vh}
-.box{width:90%;max-width:400px;background:#111827;border:1px solid #26344c;border-radius:18px;padding:30px}
-h2{text-align:center;color:#00c8ff}
-input,button{width:100%;padding:14px;margin-top:15px;border-radius:8px;border:1px solid #34445e;font-size:15px}
-input{background:#080b14;color:white}
-button{background:#00c8ff;color:#00121b;font-weight:bold;cursor:pointer}
-a{color:#00c8ff;text-decoration:none}
-p{text-align:center;color:#aab4c8;line-height:2}
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ورود و ثبت‌نام | NEX PANEL</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+            background: #080d18;
+            color: white;
+            font-family: Tahoma, Arial, sans-serif;
+        }
+        .card {
+            width: 100%;
+            max-width: 420px;
+            background: #111c30;
+            border: 1px solid #203b55;
+            border-radius: 18px;
+            padding: 30px;
+        }
+        h1 { color: #00d9ff; text-align: center; }
+        p { color: #aab8ca; text-align: center; line-height: 2; }
+        label { display: block; margin: 18px 0 8px; }
+        input {
+            width: 100%;
+            padding: 14px;
+            border-radius: 9px;
+            border: 1px solid #30445e;
+            background: #080f1d;
+            color: white;
+            font-size: 16px;
+        }
+        button {
+            width: 100%;
+            margin-top: 24px;
+            padding: 14px;
+            border: 0;
+            border-radius: 9px;
+            background: #00c8f0;
+            color: #00121b;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .error {
+            background: #572333;
+            color: #ffd5dc;
+            padding: 12px;
+            border-radius: 8px;
+            line-height: 1.8;
+        }
+        .links { text-align: center; margin-top: 22px; }
+        a { color: #00d9ff; text-decoration: none; }
+    </style>
 </head>
 <body>
-<div class="box">
-<h2>{% if mode == "register" %}ثبت‌نام در NEX PANEL{% else %}ورود به NEX PANEL{% endif %}</h2>
+<div class="card">
+    {% if mode == "register" %}
+        <h1>ساخت حساب کاربری</h1>
+        <p>به خانواده NEX PANEL خوش آمدی</p>
+        <form action="/register" method="post">
+    {% else %}
+        <h1>ورود به حساب</h1>
+        <p>برای ادامه وارد حساب خودت شو</p>
+        <form action="/login" method="post">
+    {% endif %}
 
-<form method="post" action="/{{ mode }}">
-<input name="username" placeholder="نام کاربری" required minlength="3">
-<input name="password" type="password" placeholder="رمز عبور (حداقل ۸ کاراکتر)" required minlength="8">
-<button type="submit">{% if mode == "register" %}ایجاد حساب{% else %}ورود{% endif %}</button>
-</form>
+        {% if error %}
+            <div class="error">{{ error }}</div>
+        {% endif %}
 
-<p>
-{% if mode == "register" %}
-حساب داری؟ <a href="/login">وارد شو</a>
-{% else %}
-حساب نداری؟ <a href="/register">ثبت‌نام کن</a>
-{% endif %}
-</p>
-<p><a href="/">بازگشت به صفحه اصلی</a></p>
+        <label for="username">نام کاربری</label>
+        <input id="username" name="username" type="text"
+               minlength="3" maxlength="40" required autocomplete="username">
+
+        <label for="password">رمز عبور</label>
+        <input id="password" name="password" type="password"
+               minlength="6" required autocomplete="current-password">
+
+        <button type="submit">
+            {% if mode == "register" %}ثبت‌نام{% else %}ورود{% endif %}
+        </button>
+    </form>
+
+    <div class="links">
+        {% if mode == "register" %}
+            قبلاً حساب داری؟ <a href="/login">ورود</a>
+        {% else %}
+            حساب نداری؟ <a href="/register">ثبت‌نام کن</a>
+        {% endif %}
+        <br><br>
+        <a href="/">بازگشت به صفحه اصلی</a>
+    </div>
 </div>
 </body>
 </html>
