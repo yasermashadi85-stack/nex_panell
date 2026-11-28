@@ -9,7 +9,6 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-
 app = FastAPI()
 
 app.add_middleware(
@@ -20,7 +19,6 @@ app.add_middleware(
 )
 
 templates = Jinja2Templates(directory="templates")
-
 DATABASE = "nexpanel.db"
 
 
@@ -48,10 +46,7 @@ def init_db():
 def hash_password(password):
     salt = secrets.token_hex(16)
     hashed = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode(),
-        salt.encode(),
-        200000
+        "sha256", password.encode(), salt.encode(), 200000
     ).hex()
     return salt + "$" + hashed
 
@@ -60,10 +55,7 @@ def verify_password(password, stored):
     try:
         salt, hashed = stored.split("$")
         new_hash = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode(),
-            salt.encode(),
-            200000
+            "sha256", password.encode(), salt.encode(), 200000
         ).hex()
         return secrets.compare_digest(new_hash, hashed)
     except Exception:
@@ -76,21 +68,19 @@ init_db()
 @app.get("/")
 async def home(request: Request):
     username = request.session.get("username")
-
     return templates.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
-            "username": username
-        }
+        request=request,
+        name="index.html",
+        context={"username": username}
     )
 
 
 @app.get("/register")
 async def register_page(request: Request):
     return templates.TemplateResponse(
-        "auth.html",
-        {"request": request, "mode": "register"}
+        request=request,
+        name="auth.html",
+        context={"mode": "register"}
     )
 
 
@@ -104,9 +94,9 @@ async def register(
 
     if len(username) < 3 or len(password) < 6:
         return templates.TemplateResponse(
-            "auth.html",
-            {
-                "request": request,
+            request=request,
+            name="auth.html",
+            context={
                 "mode": "register",
                 "error": "نام کاربری حداقل ۳ و رمز عبور حداقل ۶ کاراکتر باشد."
             },
@@ -114,7 +104,6 @@ async def register(
         )
 
     conn = get_db()
-
     try:
         conn.execute(
             "INSERT INTO users (username, password) VALUES (?, ?)",
@@ -124,9 +113,9 @@ async def register(
     except sqlite3.IntegrityError:
         conn.close()
         return templates.TemplateResponse(
-            "auth.html",
-            {
-                "request": request,
+            request=request,
+            name="auth.html",
+            context={
                 "mode": "register",
                 "error": "این نام کاربری قبلاً ثبت شده است."
             },
@@ -135,15 +124,15 @@ async def register(
 
     conn.close()
     request.session["username"] = username
-
     return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.get("/login")
 async def login_page(request: Request):
     return templates.TemplateResponse(
-        "auth.html",
-        {"request": request, "mode": "login"}
+        request=request,
+        name="auth.html",
+        context={"mode": "login"}
     )
 
 
@@ -162,9 +151,9 @@ async def login(
 
     if not user or not verify_password(password, user["password"]):
         return templates.TemplateResponse(
-            "auth.html",
-            {
-                "request": request,
+            request=request,
+            name="auth.html",
+            context={
                 "mode": "login",
                 "error": "نام کاربری یا رمز عبور اشتباه است."
             },
@@ -172,7 +161,6 @@ async def login(
         )
 
     request.session["username"] = user["username"]
-
     return RedirectResponse("/dashboard", status_code=303)
 
 
@@ -195,9 +183,9 @@ async def dashboard(request: Request):
         return RedirectResponse("/login", status_code=303)
 
     return templates.TemplateResponse(
-        "dashboard.html",
-        {
-            "request": request,
+        request=request,
+        name="dashboard.html",
+        context={
             "username": user["username"],
             "balance": user["balance"]
         }
