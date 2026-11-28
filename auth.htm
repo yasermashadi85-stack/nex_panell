@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEX PANEL</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080b14;color:white;font-family:Tahoma;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.box{width:90%;max-width:400px;background:#111827;border:1px solid #26344c;border-radius:18px;padding:30px}
+h2{text-align:center;color:#00c8ff}
+input,button{width:100%;padding:14px;margin-top:15px;border-radius:8px;border:1px solid #34445e;font-size:15px}
+input{background:#080b14;color:white}
+button{background:#00c8ff;color:#00121b;font-weight:bold;cursor:pointer}
+a{color:#00c8ff;text-decoration:none}
+p{text-align:center;color:#aab4c8;line-height:2}
+</style>
+</head>
+<body>
+<div class="box">
+<h2>{% if mode == "register" %}ثبت‌نام در NEX PANEL{% else %}ورود به NEX PANEL{% endif %}</h2>
+
+<form method="post" action="/{{ mode }}">
+<input name="username" placeholder="نام کاربری" required minlength="3">
+<input name="password" type="password" placeholder="رمز عبور (حداقل ۸ کاراکتر)" required minlength="8">
+<button type="submit">{% if mode == "register" %}ایجاد حساب{% else %}ورود{% endif %}</button>
+</form>
+
+<p>
+{% if mode == "register" %}
+حساب داری؟ <a href="/login">وارد شو</a>
+{% else %}
+حساب نداری؟ <a href="/register">ثبت‌نام کن</a>
+{% endif %}
+</p>
+<p><a href="/">بازگشت به صفحه اصلی</a></p>
+</div>
+</body>
+</html>
