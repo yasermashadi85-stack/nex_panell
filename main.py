@@ -4,6 +4,7 @@ import sqlite3
 import hashlib
 import hmac
 import secrets
+import logging
 from contextlib import contextmanager
 from urllib.parse import urlparse
 
@@ -12,6 +13,9 @@ from fastapi import FastAPI, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("nexpanel")
 
 APP_NAME = "NEX PANEL"
 DB_PATH = "nexpanel.db"
@@ -46,6 +50,25 @@ def database():
         con.commit()
     finally:
         con.close()
+
+
+def hash_password(password):
+    salt = secrets.token_hex(16)
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt.encode(), 200000
+    ).hex()
+    return salt + "$" + hashed
+
+
+def verify_password(password, stored):
+    try:
+        salt, old_hash = stored.split("$", 1)
+        new_hash = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), salt.encode(), 200000
+        ).hex()
+        return hmac.compare_digest(new_hash, old_hash)
+    except Exception:
+        return False
 
 
 def init_db():
@@ -98,42 +121,16 @@ def init_db():
         """)
 
         if ADMIN_USERNAME and ADMIN_PASSWORD:
-            row = con.execute(
+            existing = con.execute(
                 "SELECT id FROM users WHERE username = ?",
                 (ADMIN_USERNAME,)
             ).fetchone()
 
-            if not row:
+            if not existing:
                 con.execute("""
-                    INSERT INTO users
-                    (username, password, is_admin)
+                    INSERT INTO users (username, password, is_admin)
                     VALUES (?, ?, 1)
                 """, (ADMIN_USERNAME, hash_password(ADMIN_PASSWORD)))
-
-
-def hash_password(password):
-    salt = secrets.token_hex(16)
-    hashed = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode(),
-        salt.encode(),
-        200000
-    ).hex()
-    return salt + "$" + hashed
-
-
-def verify_password(password, stored):
-    try:
-        salt, old_hash = stored.split("$", 1)
-        new_hash = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode(),
-            salt.encode(),
-            200000
-        ).hex()
-        return hmac.compare_digest(new_hash, old_hash)
-    except Exception:
-        return False
 
 
 def get_user(user_id):
@@ -167,7 +164,9 @@ def set_profit(value):
 
 def supplier_request(action, **params):
     if not API_KEY:
-        raise RuntimeError("کلید API در تنظیمات سرور وارد نشده است.")
+        raise RuntimeError(
+            "کلید API تنظیم نشده است. متغیر ARZAN_API_KEY را بررسی کنید."
+        )
 
     parsed = urlparse(API_URL)
     if parsed.scheme != "https" or not parsed.netloc:
@@ -179,38 +178,100 @@ def supplier_request(action, **params):
         **params
     }
 
+    logger.info("Starting supplier API request. Action=%s", action)
+
     try:
         response = httpx.post(
             API_URL,
             json=payload,
-            timeout=30
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True
         )
-        response.raise_for_status()
-        data = response.json()
-    except httpx.TimeoutException:
-        raise RuntimeError("زمان پاسخ API به پایان رسید.")
-    except httpx.HTTPError:
-        raise RuntimeError("ارتباط با سرور ارزان پنل برقرار نشد.")
-    except ValueError:
-        raise RuntimeError("پاسخ API قابل خواندن نیست.")
 
-    if isinstance(data, dict):
-        if data.get("error"):
-            raise RuntimeError(str(data["error"]))
+        logger.info(
+            "Supplier API response received. Action=%s Status=%s",
+            action,
+            response.status_code
+        )
 
-    return data
+        if response.status_code >= 400:
+            safe_body = response.text.replace(API_KEY, "[REDACTED]")
+            logger.error(
+                "Supplier API HTTP error. Status=%s Body=%s",
+                response.status_code,
+                safe_body[:1500]
+            )
+            raise RuntimeError(
+                f"سرور ارزان پنل خطای HTTP {response.status_code} برگرداند."
+            )
+
+        try:
+            data = response.json()
+        except ValueError:
+            safe_body = response.text.replace(API_KEY, "[REDACTED]")
+            logger.error(
+                "Supplier API returned non-JSON response: %s",
+                safe_body[:1500]
+            )
+            raise RuntimeError(
+                "پاسخ سرور ارزان پنل JSON معتبر نیست. جزئیات در Render Logs ثبت شد."
+            )
+
+        if isinstance(data, dict) and data.get("error"):
+            safe_error = str(data["error"]).replace(API_KEY, "[REDACTED]")
+            logger.error("Supplier API application error: %s", safe_error)
+            raise RuntimeError("ارزان پنل خطا برگرداند: " + safe_error[:500])
+
+        logger.info("Supplier API request completed. Action=%s", action)
+        return data
+
+    except httpx.TimeoutException as exc:
+        logger.error(
+            "Supplier API timeout. Action=%s Error=%s",
+            action,
+            type(exc).__name__
+        )
+        raise RuntimeError("اتصال به ارزان پنل بیش از حد طول کشید.")
+
+    except httpx.ConnectError as exc:
+        logger.error(
+            "Supplier API connection error. Action=%s Error=%s Detail=%s",
+            action,
+            type(exc).__name__,
+            str(exc)[:1000]
+        )
+        raise RuntimeError(
+            "اتصال به سرور ارزان پنل برقرار نشد. جزئیات در Render Logs ثبت شد."
+        )
+
+    except httpx.RequestError as exc:
+        logger.error(
+            "Supplier API request error. Action=%s Error=%s Detail=%s",
+            action,
+            type(exc).__name__,
+            str(exc)[:1000]
+        )
+        raise RuntimeError(
+            "خطای درخواست به ارزان پنل. جزئیات در Render Logs ثبت شد."
+        )
 
 
 def get_services():
     data = supplier_request("services")
 
     if not isinstance(data, list):
-        raise RuntimeError("ساختار فهرست سرویس‌های API معتبر نیست.")
+        logger.error(
+            "Unexpected services response type: %s",
+            type(data).__name__
+        )
+        raise RuntimeError(
+            "ساختار پاسخ فهرست سرویس‌ها معتبر نیست. Render Logs را بررسی کنید."
+        )
 
     return data
 
 
-def service_price(service, quantity, profit):
+def service_price(service, quantity):
     rate = float(service.get("rate", 0) or 0)
     service_type = str(service.get("type", "")).lower()
 
@@ -219,7 +280,7 @@ def service_price(service, quantity, profit):
     else:
         base = rate * quantity / 1000 * RATE_TO_TOMAN
 
-    return max(0, int(round(base + profit)))
+    return max(0, int(round(base + get_profit())))
 
 
 def money(value):
@@ -227,10 +288,12 @@ def money(value):
 
 
 def layout(title, content, user=None):
-    username = ""
+    navigation = '<a href="/">خانه</a>'
+
     if user:
-        username = f"""
+        navigation += """
         <a href="/dashboard">حساب کاربری</a>
+        <a href="/services">سرویس‌ها</a>
         <a href="/orders">سفارش‌ها</a>
         <a href="/logout">خروج</a>
         """
@@ -244,72 +307,34 @@ def layout(title, content, user=None):
         <title>{title} | NEX PANEL</title>
         <style>
         *{{box-sizing:border-box}}
-        body{{
-            margin:0;
-            background:#080d18;
-            color:#f3f6ff;
-            font-family:Tahoma,Arial,sans-serif;
-        }}
-        header{{
-            background:#101a2d;
-            border-bottom:1px solid #203653;
-            padding:18px 5%;
-            display:flex;
-            justify-content:space-between;
-            align-items:center;
-            flex-wrap:wrap;
-            gap:15px;
-        }}
+        body{{margin:0;background:#080d18;color:#f3f6ff;font-family:Tahoma,Arial}}
+        header{{background:#101a2d;border-bottom:1px solid #203653;padding:18px 5%;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:15px}}
         .logo{{font-size:23px;font-weight:bold;color:#40aaff}}
         nav{{display:flex;gap:15px;flex-wrap:wrap}}
         a{{color:#59b5ff;text-decoration:none}}
         .container{{width:min(1050px,92%);margin:35px auto}}
-        .card{{
-            background:#111d31;
-            border:1px solid #243b5b;
-            border-radius:15px;
-            padding:22px;
-            margin-bottom:18px;
-        }}
+        .card{{background:#111d31;border:1px solid #243b5b;border-radius:15px;padding:22px;margin-bottom:18px}}
         h1,h2,h3{{margin-top:0}}
         .muted{{color:#a7b7ce;line-height:2}}
-        input,select{{
-            display:block;width:100%;padding:13px;
-            margin:12px 0;border-radius:9px;
-            border:1px solid #304767;
-            background:#091426;color:white;font-size:15px;
-        }}
-        button,.btn{{
-            display:inline-block;padding:13px 19px;
-            border:0;border-radius:9px;
-            background:#1687ed;color:white;
-            cursor:pointer;font-size:14px;
-        }}
+        input,select{{display:block;width:100%;padding:13px;margin:12px 0;border-radius:9px;border:1px solid #304767;background:#091426;color:white;font-size:15px}}
+        button,.btn{{display:inline-block;padding:13px 19px;border:0;border-radius:9px;background:#1687ed;color:white;cursor:pointer;font-size:14px}}
         button:hover,.btn:hover{{background:#086dcc}}
         .secondary{{background:#293e5b}}
         .error{{color:#ff7777;margin:12px 0}}
         .success{{color:#4de0a0;margin:12px 0}}
         .balance{{font-size:27px;color:#45b5ff;font-weight:bold}}
-        .grid{{
-            display:grid;
-            grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-            gap:15px;
-        }}
+        .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:15px}}
         .table-wrap{{overflow-x:auto}}
         table{{width:100%;border-collapse:collapse;min-width:550px}}
         th,td{{padding:13px;border-bottom:1px solid #293d59;text-align:right}}
         th{{color:#58b7ff}}
-        .service{{margin-bottom:14px}}
         footer{{text-align:center;padding:25px;color:#8495ad}}
         </style>
     </head>
     <body>
         <header>
             <div class="logo">NEX PANEL</div>
-            <nav>
-                <a href="/">خانه</a>
-                {username}
-            </nav>
+            <nav>{navigation}</nav>
         </header>
         <main class="container">{content}</main>
         <footer>NEX PANEL</footer>
@@ -328,17 +353,12 @@ def error_page(message):
     )
 
 
-@app.on_event("startup")
-def startup():
-    init_db()
-
-
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 def home(request: Request):
     user = get_user(request.session.get("user_id"))
 
@@ -353,10 +373,10 @@ def home(request: Request):
         <a class="btn secondary" href="/login">ورود</a>
     </div>
     """
-    return layout("صفحه اصلی", content)
+    return HTMLResponse(layout("صفحه اصلی", content))
 
 
-@app.get("/register", response_class=HTMLResponse)
+@app.get("/register")
 def register_page():
     content = """
     <div class="card">
@@ -369,7 +389,7 @@ def register_page():
         <p class="muted">حساب دارید؟ <a href="/login">ورود</a></p>
     </div>
     """
-    return layout("ثبت نام", content)
+    return HTMLResponse(layout("ثبت نام", content))
 
 
 @app.post("/register")
@@ -384,30 +404,28 @@ def register(
         return error_page("نام کاربری باید بین ۳ تا ۳۰ کاراکتر باشد.")
 
     if not username.replace("_", "").isalnum():
-        return error_page("نام کاربری فقط می‌تواند شامل حروف، اعداد و زیرخط باشد.")
+        return error_page("نام کاربری معتبر نیست.")
 
     if len(password) < 8:
         return error_page("رمز عبور باید حداقل ۸ کاراکتر باشد.")
 
     try:
         with database() as con:
-            cursor = con.execute("""
-                INSERT INTO users (username, password)
-                VALUES (?, ?)
-            """, (username, hash_password(password)))
-
+            cursor = con.execute(
+                "INSERT INTO users (username, password) VALUES (?, ?)",
+                (username, hash_password(password))
+            )
             user_id = cursor.lastrowid
 
         request.session.clear()
         request.session["user_id"] = user_id
-
         return RedirectResponse("/dashboard", status_code=303)
 
     except sqlite3.IntegrityError:
         return error_page("این نام کاربری قبلاً ثبت شده است.")
 
 
-@app.get("/login", response_class=HTMLResponse)
+@app.get("/login")
 def login_page():
     content = """
     <div class="card">
@@ -420,7 +438,7 @@ def login_page():
         <p class="muted"><a href="/register">ساخت حساب جدید</a></p>
     </div>
     """
-    return layout("ورود", content)
+    return HTMLResponse(layout("ورود", content))
 
 
 @app.post("/login")
@@ -440,20 +458,20 @@ def login(
 
     request.session.clear()
     request.session["user_id"] = user["id"]
-
     return RedirectResponse("/dashboard", status_code=303)
 
 
-@app.get("/dashboard", response_class=HTMLResponse)
+@app.get("/dashboard")
 def dashboard(request: Request):
     user = get_user(request.session.get("user_id"))
 
     if not user:
         return RedirectResponse("/login", status_code=303)
 
-    admin_link = ""
-    if user["is_admin"]:
-        admin_link = '<a class="btn" href="/admin">مدیریت پنل</a>'
+    admin_link = (
+        '<a class="btn" href="/admin">مدیریت پنل</a>'
+        if user["is_admin"] else ""
+    )
 
     content = f"""
     <div class="card">
@@ -463,16 +481,15 @@ def dashboard(request: Request):
         <div class="balance">{money(user['balance'])} تومان</div>
     </div>
     <div class="card">
-        <h2>خدمات</h2>
         <a class="btn" href="/services">مشاهده سرویس‌ها</a>
         <a class="btn secondary" href="/orders">سفارش‌های من</a>
         {admin_link}
     </div>
     """
-    return layout("داشبورد", content, user)
+    return HTMLResponse(layout("داشبورد", content, user))
 
 
-@app.get("/services", response_class=HTMLResponse)
+@app.get("/services")
 def services_page(request: Request):
     user = get_user(request.session.get("user_id"))
 
@@ -482,23 +499,19 @@ def services_page(request: Request):
     try:
         services = get_services()
     except Exception as exc:
-        return layout(
-            "سرویس‌ها",
-            f'<div class="card"><p class="error">{str(exc)}</p></div>',
-            user
+        return HTMLResponse(
+            layout("سرویس‌ها", f'<div class="card"><p class="error">{str(exc)}</p></div>', user)
         )
 
-    profit = get_profit()
     rows = ""
 
     for service in services:
         service_id = service.get("service", "")
-        name = service.get("name", "سرویس بدون نام")
-        category = service.get("category", "عمومی")
+        name = str(service.get("name", "سرویس"))
+        category = str(service.get("category", "عمومی"))
         rate = service.get("rate", 0)
         minimum = service.get("min", 0)
         maximum = service.get("max", 0)
-        service_type = service.get("type", "")
 
         rows += f"""
         <tr>
@@ -508,33 +521,30 @@ def services_page(request: Request):
             <td>{rate}</td>
             <td>{minimum}</td>
             <td>{maximum}</td>
-            <td>
-                <a class="btn" href="/order/{service_id}">ثبت سفارش</a>
-            </td>
+            <td><a class="btn" href="/order/{service_id}">سفارش</a></td>
         </tr>
         """
 
     content = f"""
     <div class="card">
         <h2>فهرست خدمات</h2>
-        <p class="muted">سرویس‌ها مستقیماً از API ارزان پنل دریافت می‌شوند.</p>
         <div class="table-wrap">
         <table>
             <thead>
                 <tr>
                     <th>شناسه</th><th>نام سرویس</th><th>دسته</th>
-                    <th>نرخ API</th><th>حداقل</th><th>حداکثر</th><th>سفارش</th>
+                    <th>نرخ API</th><th>حداقل</th><th>حداکثر</th><th></th>
                 </tr>
             </thead>
-            <tbody>{rows}</tbody>
+            <tbody>{rows or '<tr><td colspan="7">سرویسی یافت نشد.</td></tr>'}</tbody>
         </table>
         </div>
     </div>
     """
-    return layout("سرویس‌ها", content, user)
+    return HTMLResponse(layout("سرویس‌ها", content, user))
 
 
-@app.get("/order/{service_id}", response_class=HTMLResponse)
+@app.get("/order/{service_id}")
 def order_page(service_id: str, request: Request):
     user = get_user(request.session.get("user_id"))
 
@@ -544,15 +554,12 @@ def order_page(service_id: str, request: Request):
     try:
         services = get_services()
         service = next(
-            (item for item in services
-             if str(item.get("service")) == str(service_id)),
+            (item for item in services if str(item.get("service")) == service_id),
             None
         )
     except Exception as exc:
-        return layout(
-            "ثبت سفارش",
-            f'<div class="card"><p class="error">{str(exc)}</p></div>',
-            user
+        return HTMLResponse(
+            layout("ثبت سفارش", f'<div class="card"><p class="error">{str(exc)}</p></div>', user)
         )
 
     if not service:
@@ -567,14 +574,14 @@ def order_page(service_id: str, request: Request):
         <h2>ثبت سفارش</h2>
         <p>{name}</p>
         <p class="muted">حداقل: {minimum} | حداکثر: {maximum}</p>
-        <form method="post" action="/order/{service_id}">
+        <form method="post">
             <input name="link" type="url" placeholder="لینک مورد نظر" required>
             <input name="quantity" type="number" min="{minimum}" max="{maximum}" placeholder="تعداد" required>
             <button>ثبت سفارش</button>
         </form>
     </div>
     """
-    return layout("ثبت سفارش", content, user)
+    return HTMLResponse(layout("ثبت سفارش", content, user))
 
 
 @app.post("/order/{service_id}")
@@ -595,13 +602,12 @@ def create_order(
     try:
         services = get_services()
         service = next(
-            (item for item in services
-             if str(item.get("service")) == str(service_id)),
+            (item for item in services if str(item.get("service")) == service_id),
             None
         )
 
         if not service:
-            return error_page("سرویس مورد نظر پیدا نشد.")
+            return error_page("سرویس پیدا نشد.")
 
         minimum = int(service.get("min", 1) or 1)
         maximum = int(service.get("max", 1000000) or 1000000)
@@ -609,8 +615,7 @@ def create_order(
         if quantity < minimum or quantity > maximum:
             return error_page("تعداد واردشده خارج از محدوده مجاز است.")
 
-        profit = get_profit()
-        price = service_price(service, quantity, profit)
+        price = service_price(service, quantity)
 
         if price <= 0:
             return error_page("قیمت سرویس معتبر نیست.")
@@ -632,7 +637,8 @@ def create_order(
         )
 
         if not isinstance(result, dict) or not result.get("order"):
-            return error_page("پاسخ ثبت سفارش از API معتبر نیست.")
+            logger.error("Unexpected add-order response structure.")
+            return error_page("پاسخ ثبت سفارش معتبر نیست. Render Logs را بررسی کنید.")
 
         supplier_id = str(result["order"])
 
@@ -643,7 +649,13 @@ def create_order(
             ).fetchone()
 
             if not current_user or current_user["balance"] < price:
-                return error_page("موجودی حساب کافی نیست.")
+                logger.error(
+                    "Supplier accepted order but user balance changed. Supplier order=%s",
+                    supplier_id
+                )
+                return error_page(
+                    "سفارش به تامین‌کننده ارسال شده اما موجودی حساب تغییر کرده است. با پشتیبانی تماس بگیرید."
+                )
 
             con.execute(
                 "UPDATE users SET balance = balance - ? WHERE id = ?",
@@ -652,8 +664,8 @@ def create_order(
 
             con.execute("""
                 INSERT INTO orders
-                (user_id, service_id, service_name, link,
-                 quantity, price, supplier_order_id, status)
+                (user_id, service_id, service_name, link, quantity,
+                 price, supplier_order_id, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 user["id"],
@@ -667,8 +679,7 @@ def create_order(
             ))
 
             con.execute("""
-                INSERT INTO transactions
-                (user_id, amount, description)
+                INSERT INTO transactions (user_id, amount, description)
                 VALUES (?, ?, ?)
             """, (
                 user["id"],
@@ -679,10 +690,11 @@ def create_order(
         return RedirectResponse("/orders", status_code=303)
 
     except Exception as exc:
+        logger.exception("Order creation failed.")
         return error_page(str(exc))
 
 
-@app.get("/orders", response_class=HTMLResponse)
+@app.get("/orders")
 def orders_page(request: Request):
     user = get_user(request.session.get("user_id"))
 
@@ -726,10 +738,10 @@ def orders_page(request: Request):
         </div>
     </div>
     """
-    return layout("سفارش‌ها", content, user)
+    return HTMLResponse(layout("سفارش‌ها", content, user))
 
 
-@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin")
 def admin_page(request: Request):
     user = get_user(request.session.get("user_id"))
 
@@ -752,13 +764,14 @@ def admin_page(request: Request):
         </tr>
         """
 
+    profit = get_profit()
+
     content = f"""
     <div class="card">
-        <h2>مدیریت پنل</h2>
-        <p>سود هر سفارش: {money(get_profit())} تومان</p>
+        <h2>مدیریت سود</h2>
+        <p>سود فعلی: {money(profit)} تومان</p>
         <form method="post" action="/admin/profit">
-            <input name="profit" type="number" min="10000" max="100000"
-                value="{get_profit()}" required>
+            <input name="profit" type="number" min="10000" max="100000" value="{profit}" required>
             <button>ذخیره سود</button>
         </form>
     </div>
@@ -782,8 +795,7 @@ def admin_page(request: Request):
         </div>
     </div>
     """
-
-    return layout("مدیریت", content, user)
+    return HTMLResponse(layout("مدیریت", content, user))
 
 
 @app.post("/admin/profit")
@@ -832,8 +844,7 @@ def admin_credit(
         )
 
         con.execute("""
-            INSERT INTO transactions
-            (user_id, amount, description)
+            INSERT INTO transactions (user_id, amount, description)
             VALUES (?, ?, ?)
         """, (
             target["id"],
