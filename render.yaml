@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: nex-panel
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nex-panel-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_PHONE
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SHIRAZ_API_KEY
+        sync: false
+      - key: FX_TOMAN_PER_USD
+        value: "0"
+      - key: FX_API_URL
+        value: "https://open.er-api.com/v6/latest/USD"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+databases:
+  - name: nex-panel-db
+    plan: basic-256mb
